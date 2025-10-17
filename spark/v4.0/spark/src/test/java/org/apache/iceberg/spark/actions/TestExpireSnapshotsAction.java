@@ -1289,7 +1289,10 @@ public class TestExpireSnapshotsAction extends TestBase {
     long end = rightAfterSnapshot();
 
     Set<String> expectedDeletes = Sets.newHashSet();
-    expectedDeletes.addAll(ReachableFileUtil.manifestListLocations(table));
+    expectedDeletes.addAll(
+        ReachableFileUtil.manifestListLocations(table).stream()
+            .map(org.apache.iceberg.FileInfo::path)
+            .collect(Collectors.toList()));
     // all snapshot manifest lists except current will be deleted
     expectedDeletes.remove(table.currentSnapshot().manifestListLocation());
     expectedDeletes.addAll(

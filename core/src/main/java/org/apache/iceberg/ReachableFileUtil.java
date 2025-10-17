@@ -104,7 +104,7 @@ public class ReachableFileUtil {
    * @param table table for which manifestList needs to be fetched
    * @return the location of manifest lists
    */
-  public static List<String> manifestListLocations(Table table) {
+  public static List<FileInfo> manifestListLocations(Table table) {
     return manifestListLocations(table, null);
   }
 
@@ -115,17 +115,17 @@ public class ReachableFileUtil {
    * @param snapshotIds ids of snapshots for which manifest lists will be returned
    * @return the location of manifest lists
    */
-  public static List<String> manifestListLocations(Table table, Set<Long> snapshotIds) {
+  public static List<FileInfo> manifestListLocations(Table table, Set<Long> snapshotIds) {
     Iterable<Snapshot> snapshots = table.snapshots();
     if (snapshotIds != null) {
       snapshots = Iterables.filter(snapshots, s -> snapshotIds.contains(s.snapshotId()));
     }
 
-    List<String> manifestListLocations = Lists.newArrayList();
+    List<FileInfo> manifestListLocations = Lists.newArrayList();
     for (Snapshot snapshot : snapshots) {
       String manifestListLocation = snapshot.manifestListLocation();
       if (manifestListLocation != null) {
-        manifestListLocations.add(manifestListLocation);
+        manifestListLocations.add(new FileInfo(manifestListLocation, snapshot.snapshotId()));
       }
     }
     return manifestListLocations;

@@ -420,7 +420,7 @@ public class RewriteManifestsSparkAction
 
   private void deleteFiles(Iterable<String> locations) {
     Iterable<FileInfo> files =
-        Iterables.transform(locations, location -> new FileInfo(location, MANIFEST));
+        Iterables.transform(locations, location -> new FileInfo(location, MANIFEST, null));
     if (table.io() instanceof SupportsBulkOperations) {
       deleteFiles((SupportsBulkOperations) table.io(), files.iterator());
     } else {

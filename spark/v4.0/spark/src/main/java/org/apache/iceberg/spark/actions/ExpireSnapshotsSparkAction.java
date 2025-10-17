@@ -67,6 +67,10 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
 
   public static final String STREAM_RESULTS = "stream-results";
   public static final boolean STREAM_RESULTS_DEFAULT = false;
+  public static final String LOG_EXPIRED_FILES = "log-expired-files";
+  public static final boolean LOG_EXPIRED_FILES_DEFAULT = false;
+  public static final String EXPIRE_REASON = "expire-reason";
+  public static final String EXPIRE_REASON_DEFAULT = null;
 
   private static final Logger LOG = LoggerFactory.getLogger(ExpireSnapshotsSparkAction.class);
 
@@ -79,6 +83,8 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   private Consumer<String> deleteFunc = null;
   private ExecutorService deleteExecutorService = null;
   private Dataset<FileInfo> expiredFileDS = null;
+  private Boolean logExpiredFiles = null;
+  private String expireReason = null;
   private Boolean cleanExpiredMetadata = null;
 
   ExpireSnapshotsSparkAction(SparkSession spark, Table table) {
@@ -133,6 +139,16 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   @Override
   public ExpireSnapshotsSparkAction cleanExpiredMetadata(boolean clean) {
     this.cleanExpiredMetadata = clean;
+    return this;
+  }
+
+  public ExpireSnapshotsSparkAction logExpiredFiles(boolean log) {
+    this.logExpiredFiles = log;
+    return this;
+  }
+
+  public ExpireSnapshotsSparkAction expireReason(String reason) {
+    this.expireReason = reason;
     return this;
   }
 
@@ -221,15 +237,56 @@ public class ExpireSnapshotsSparkAction extends BaseSparkAction<ExpireSnapshotsS
   }
 
   private ExpireSnapshots.Result doExecute() {
-    if (streamResults()) {
-      return deleteFiles(expireFiles().toLocalIterator());
-    } else {
-      return deleteFiles(expireFiles().collectAsList().iterator());
+    Dataset<FileInfo> expiredFileDS = expireFiles();
+
+    if (shouldLogExpiredFiles()) {
+      logFiles(expiredFileDS);
     }
+
+    if (streamResults()) {
+      return deleteFiles(expiredFileDS.toLocalIterator());
+    } else {
+      return deleteFiles(expiredFileDS.collectAsList().iterator());
+    }
+  }
+
+  private void logFiles(Dataset<FileInfo> expiredFileDS) {
+    String reason = expireReason();
+    expiredFileDS.foreachPartition(
+        (Iterator<FileInfo> files) -> {
+          // The reason for instantiating the logger here is that it is not serializable
+          // and would otherwise throw an exception.
+          Logger log = LoggerFactory.getLogger(ExpireSnapshotsSparkAction.class);
+          files.forEachRemaining(
+              file -> {
+                if (reason != null) {
+                  log.info(
+                      "Expired file {} from snapshot {} with reason {}",
+                      file.getPath(),
+                      file.getSnapshotId(),
+                      reason);
+                } else {
+                  log.info("Expired file {} from snapshot {}", file.getPath(), file.getSnapshotId());
+                }
+              });
+        });
   }
 
   private boolean streamResults() {
     return PropertyUtil.propertyAsBoolean(options(), STREAM_RESULTS, STREAM_RESULTS_DEFAULT);
+  }
+
+  private boolean shouldLogExpiredFiles() {
+    return logExpiredFiles != null
+        ? logExpiredFiles
+        : PropertyUtil.propertyAsBoolean(
+            options(), LOG_EXPIRED_FILES, LOG_EXPIRED_FILES_DEFAULT);
+  }
+
+  private String expireReason() {
+    return expireReason != null
+        ? expireReason
+        : PropertyUtil.propertyAsString(options(), EXPIRE_REASON, EXPIRE_REASON_DEFAULT);
   }
 
   private Dataset<FileInfo> fileDS(TableMetadata metadata) {
