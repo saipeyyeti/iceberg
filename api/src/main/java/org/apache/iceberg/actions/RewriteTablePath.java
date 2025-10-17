@@ -47,7 +47,8 @@ package org.apache.iceberg.actions;
 public interface RewriteTablePath extends Action<RewriteTablePath, RewriteTablePath.Result> {
 
   /**
-   * Configure a source prefix that will be replaced by the specified target prefix in all paths
+   * Adds a rewrite rule to replace a source prefix with a target prefix in all paths. This method
+   * can be called multiple times to add multiple rewrite rules.
    *
    * @param sourcePrefix the source prefix to be replaced
    * @param targetPrefix the target prefix

@@ -94,20 +94,18 @@ public class RewriteTablePathUtil {
    * Create a new table metadata object, replacing path references
    *
    * @param metadata source table metadata
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix that will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @return copy of table metadata with paths replaced
    */
   public static TableMetadata replacePaths(
-      TableMetadata metadata, String sourcePrefix, String targetPrefix) {
-    String newLocation = metadata.location().replaceFirst(sourcePrefix, targetPrefix);
-    List<Snapshot> newSnapshots = updatePathInSnapshots(metadata, sourcePrefix, targetPrefix);
+      TableMetadata metadata, Map<String, String> rewriteRules) {
+    String newLocation = newPath(metadata.location(), rewriteRules);
+    List<Snapshot> newSnapshots = updatePathInSnapshots(metadata, rewriteRules);
     List<TableMetadata.MetadataLogEntry> metadataLogEntries =
-        updatePathInMetadataLogs(metadata, sourcePrefix, targetPrefix);
+        updatePathInMetadataLogs(metadata, rewriteRules);
     long snapshotId =
         metadata.currentSnapshot() == null ? -1 : metadata.currentSnapshot().snapshotId();
-    Map<String, String> properties =
-        updateProperties(metadata.properties(), sourcePrefix, targetPrefix);
+    Map<String, String> properties = updateProperties(metadata.properties(), rewriteRules);
 
     return new TableMetadata(
         null,
@@ -131,47 +129,40 @@ public class RewriteTablePathUtil {
         metadata.snapshotLog(),
         metadataLogEntries,
         metadata.refs(),
-        updatePathInStatisticsFiles(metadata.statisticsFiles(), sourcePrefix, targetPrefix),
-        updatePathInPartitionStatisticsFiles(
-            metadata.partitionStatisticsFiles(), sourcePrefix, targetPrefix),
+        updatePathInStatisticsFiles(metadata.statisticsFiles(), rewriteRules),
+        updatePathInPartitionStatisticsFiles(metadata.partitionStatisticsFiles(), rewriteRules),
         metadata.nextRowId(),
         metadata.encryptionKeys(),
         metadata.changes());
   }
 
   private static Map<String, String> updateProperties(
-      Map<String, String> tableProperties, String sourcePrefix, String targetPrefix) {
+      Map<String, String> tableProperties, Map<String, String> rewriteRules) {
     Map<String, String> properties = Maps.newHashMap(tableProperties);
-    updatePathInProperty(properties, sourcePrefix, targetPrefix, TableProperties.OBJECT_STORE_PATH);
+    updatePathInProperty(properties, rewriteRules, TableProperties.OBJECT_STORE_PATH);
     updatePathInProperty(
-        properties, sourcePrefix, targetPrefix, TableProperties.WRITE_FOLDER_STORAGE_LOCATION);
-    updatePathInProperty(
-        properties, sourcePrefix, targetPrefix, TableProperties.WRITE_DATA_LOCATION);
-    updatePathInProperty(
-        properties, sourcePrefix, targetPrefix, TableProperties.WRITE_METADATA_LOCATION);
+        properties, rewriteRules, TableProperties.WRITE_FOLDER_STORAGE_LOCATION);
+    updatePathInProperty(properties, rewriteRules, TableProperties.WRITE_DATA_LOCATION);
+    updatePathInProperty(properties, rewriteRules, TableProperties.WRITE_METADATA_LOCATION);
 
     return properties;
   }
 
   private static void updatePathInProperty(
-      Map<String, String> properties,
-      String sourcePrefix,
-      String targetPrefix,
-      String propertyName) {
+      Map<String, String> properties, Map<String, String> rewriteRules, String propertyName) {
     if (properties.containsKey(propertyName)) {
-      properties.put(
-          propertyName, newPath(properties.get(propertyName), sourcePrefix, targetPrefix));
+      properties.put(propertyName, newPath(properties.get(propertyName), rewriteRules));
     }
   }
 
   private static List<StatisticsFile> updatePathInStatisticsFiles(
-      List<StatisticsFile> statisticsFiles, String sourcePrefix, String targetPrefix) {
+      List<StatisticsFile> statisticsFiles, Map<String, String> rewriteRules) {
     return statisticsFiles.stream()
         .map(
             existing ->
                 new GenericStatisticsFile(
                     existing.snapshotId(),
-                    newPath(existing.path(), sourcePrefix, targetPrefix),
+                    newPath(existing.path(), rewriteRules),
                     existing.fileSizeInBytes(),
                     existing.fileFooterSizeInBytes(),
                     existing.blobMetadata()))
@@ -183,46 +174,41 @@ public class RewriteTablePathUtil {
    * sourcePrefix in the file paths with the targetPrefix.
    *
    * @param partitionStatisticsFiles The list of PartitionStatisticsFile to update.
-   * @param sourcePrefix The prefix to be replaced in the file paths.
-   * @param targetPrefix The new prefix to replace the sourcePrefix in the file paths.
+   * @param rewriteRules The rules to rewrite the file paths.
    * @return A new list of PartitionStatisticsFile with updated file paths.
    */
   private static List<PartitionStatisticsFile> updatePathInPartitionStatisticsFiles(
-      List<PartitionStatisticsFile> partitionStatisticsFiles,
-      String sourcePrefix,
-      String targetPrefix) {
+      List<PartitionStatisticsFile> partitionStatisticsFiles, Map<String, String> rewriteRules) {
 
     return partitionStatisticsFiles.stream()
         .map(
             existing ->
                 ImmutableGenericPartitionStatisticsFile.builder()
                     .snapshotId(existing.snapshotId())
-                    .path(newPath(existing.path(), sourcePrefix, targetPrefix))
+                    .path(newPath(existing.path(), rewriteRules))
                     .fileSizeInBytes(existing.fileSizeInBytes())
                     .build())
         .collect(Collectors.toList());
   }
 
   private static List<TableMetadata.MetadataLogEntry> updatePathInMetadataLogs(
-      TableMetadata metadata, String sourcePrefix, String targetPrefix) {
+      TableMetadata metadata, Map<String, String> rewriteRules) {
     List<TableMetadata.MetadataLogEntry> metadataLogEntries =
         Lists.newArrayListWithCapacity(metadata.previousFiles().size());
     for (TableMetadata.MetadataLogEntry metadataLog : metadata.previousFiles()) {
       TableMetadata.MetadataLogEntry newMetadataLog =
           new TableMetadata.MetadataLogEntry(
-              metadataLog.timestampMillis(),
-              newPath(metadataLog.file(), sourcePrefix, targetPrefix));
+              metadataLog.timestampMillis(), newPath(metadataLog.file(), rewriteRules));
       metadataLogEntries.add(newMetadataLog);
     }
     return metadataLogEntries;
   }
 
   private static List<Snapshot> updatePathInSnapshots(
-      TableMetadata metadata, String sourcePrefix, String targetPrefix) {
+      TableMetadata metadata, Map<String, String> rewriteRules) {
     List<Snapshot> newSnapshots = Lists.newArrayListWithCapacity(metadata.snapshots().size());
     for (Snapshot snapshot : metadata.snapshots()) {
-      String newManifestListLocation =
-          newPath(snapshot.manifestListLocation(), sourcePrefix, targetPrefix);
+      String newManifestListLocation = newPath(snapshot.manifestListLocation(), rewriteRules);
       Snapshot newSnapshot =
           new BaseSnapshot(
               snapshot.sequenceNumber(),
@@ -248,8 +234,7 @@ public class RewriteTablePathUtil {
    * @param io file io
    * @param tableMetadata metadata of table
    * @param manifestsToRewrite a list of manifest files to filter for rewrite
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix that will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @param stagingDir staging directory
    * @param outputPath location to write the manifest list
    * @return a copy plan for manifest files whose metadata were contained in the rewritten manifest
@@ -260,8 +245,7 @@ public class RewriteTablePathUtil {
       FileIO io,
       TableMetadata tableMetadata,
       Set<String> manifestsToRewrite,
-      String sourcePrefix,
-      String targetPrefix,
+      Map<String, String> rewriteRules,
       String stagingDir,
       String outputPath) {
     RewriteResult<ManifestFile> result = new RewriteResult<>();
@@ -271,10 +255,9 @@ public class RewriteTablePathUtil {
     manifestFiles.forEach(
         mf ->
             Preconditions.checkArgument(
-                mf.path().startsWith(sourcePrefix),
-                "Encountered manifest file %s not under the source prefix %s",
-                mf.path(),
-                sourcePrefix));
+                matchesAnyPrefix(mf.path(), rewriteRules.keySet()),
+                "Encountered manifest file %s not under any source prefix",
+                mf.path()));
 
     EncryptionManager encryptionManager =
         (io instanceof EncryptingFileIO)
@@ -293,14 +276,15 @@ public class RewriteTablePathUtil {
 
       for (ManifestFile file : manifestFiles) {
         ManifestFile newFile = file.copy();
-        ((StructLike) newFile).set(0, newPath(newFile.path(), sourcePrefix, targetPrefix));
+        ((StructLike) newFile).set(0, newPath(newFile.path(), rewriteRules));
         writer.add(newFile);
 
         if (manifestsToRewrite.contains(file.path())) {
           result.toRewrite().add(file);
+          String sourcePrefix = findSourcePrefix(file.path(), rewriteRules.keySet());
           result
               .copyPlan()
-              .add(Pair.of(stagingPath(file.path(), sourcePrefix, stagingDir), newFile.path()));
+              .add(Pair.of(stagingPath(file.path(), stagingDir, sourcePrefix), newFile.path()));
         }
       }
       return result;
@@ -330,8 +314,7 @@ public class RewriteTablePathUtil {
    * @param io file io
    * @param format format of the manifest file
    * @param specsById map of partition specs by id
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix that will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @return a copy plan of content files in the manifest that was rewritten
    */
   public static RewriteResult<DataFile> rewriteDataManifest(
@@ -341,8 +324,7 @@ public class RewriteTablePathUtil {
       FileIO io,
       int format,
       Map<Integer, PartitionSpec> specsById,
-      String sourcePrefix,
-      String targetPrefix)
+      Map<String, String> rewriteRules)
       throws IOException {
     PartitionSpec spec = specsById.get(manifestFile.partitionSpecId());
     try (ManifestWriter<DataFile> writer =
@@ -350,9 +332,7 @@ public class RewriteTablePathUtil {
         ManifestReader<DataFile> reader =
             ManifestFiles.read(manifestFile, io, specsById).select(Arrays.asList("*"))) {
       return StreamSupport.stream(reader.entries().spliterator(), false)
-          .map(
-              entry ->
-                  writeDataFileEntry(entry, snapshotIds, spec, sourcePrefix, targetPrefix, writer))
+          .map(entry -> writeDataFileEntry(entry, snapshotIds, spec, rewriteRules, writer))
           .reduce(new RewriteResult<>(), RewriteResult::append);
     }
   }
@@ -366,8 +346,7 @@ public class RewriteTablePathUtil {
    * @param io file io
    * @param format format of the manifest file
    * @param specsById map of partition specs by id
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix that will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @param stagingLocation staging location for rewritten files (referred delete file will be
    *     rewritten here)
    * @return a copy plan of content files in the manifest that was rewritten
@@ -379,8 +358,7 @@ public class RewriteTablePathUtil {
       FileIO io,
       int format,
       Map<Integer, PartitionSpec> specsById,
-      String sourcePrefix,
-      String targetPrefix,
+      Map<String, String> rewriteRules,
       String stagingLocation)
       throws IOException {
     PartitionSpec spec = specsById.get(manifestFile.partitionSpecId());
@@ -393,13 +371,7 @@ public class RewriteTablePathUtil {
           .map(
               entry ->
                   writeDeleteFileEntry(
-                      entry,
-                      snapshotIds,
-                      spec,
-                      sourcePrefix,
-                      targetPrefix,
-                      stagingLocation,
-                      writer))
+                      entry, snapshotIds, spec, rewriteRules, stagingLocation, writer))
           .reduce(new RewriteResult<>(), RewriteResult::append);
     }
   }
@@ -408,18 +380,16 @@ public class RewriteTablePathUtil {
       ManifestEntry<DataFile> entry,
       Set<Long> snapshotIds,
       PartitionSpec spec,
-      String sourcePrefix,
-      String targetPrefix,
+      Map<String, String> rewriteRules,
       ManifestWriter<DataFile> writer) {
     RewriteResult<DataFile> result = new RewriteResult<>();
     DataFile dataFile = entry.file();
     String sourceDataFilePath = dataFile.location();
     Preconditions.checkArgument(
-        sourceDataFilePath.startsWith(sourcePrefix),
-        "Encountered data file %s not under the source prefix %s",
-        sourceDataFilePath,
-        sourcePrefix);
-    String targetDataFilePath = newPath(sourceDataFilePath, sourcePrefix, targetPrefix);
+        matchesAnyPrefix(sourceDataFilePath, rewriteRules.keySet()),
+        "Encountered data file %s not under any source prefix",
+        sourceDataFilePath);
+    String targetDataFilePath = newPath(sourceDataFilePath, rewriteRules);
     DataFile newDataFile =
         DataFiles.builder(spec).copy(entry.file()).withPath(targetDataFilePath).build();
     appendEntryWithFile(entry, writer, newDataFile);
@@ -436,8 +406,7 @@ public class RewriteTablePathUtil {
       ManifestEntry<DeleteFile> entry,
       Set<Long> snapshotIds,
       PartitionSpec spec,
-      String sourcePrefix,
-      String targetPrefix,
+      Map<String, String> rewriteRules,
       String stagingLocation,
       ManifestWriter<DeleteFile> writer) {
 
@@ -446,9 +415,8 @@ public class RewriteTablePathUtil {
 
     switch (file.content()) {
       case POSITION_DELETES:
-        String targetDeleteFilePath = newPath(file.location(), sourcePrefix, targetPrefix);
-        Metrics metricsWithTargetPath =
-            ContentFileUtil.replacePathBounds(file, sourcePrefix, targetPrefix);
+        String targetDeleteFilePath = newPath(file.location(), rewriteRules);
+        Metrics metricsWithTargetPath = ContentFileUtil.replacePathBounds(file, rewriteRules);
         DeleteFile movedFile =
             FileMetadata.deleteFileBuilder(spec)
                 .copy(file)
@@ -460,17 +428,18 @@ public class RewriteTablePathUtil {
         // 1) deleted position delete files
         // 2) entries not changed by snapshotIds
         if (entry.isLive() && snapshotIds.contains(entry.snapshotId())) {
+          String sourcePrefix = findSourcePrefix(file.location(), rewriteRules.keySet());
           result
               .copyPlan()
               .add(
                   Pair.of(
-                      stagingPath(file.location(), sourcePrefix, stagingLocation),
+                      stagingPath(file.location(), stagingLocation, sourcePrefix),
                       movedFile.location()));
         }
         result.toRewrite().add(file);
         return result;
       case EQUALITY_DELETES:
-        DeleteFile eqDeleteFile = newEqualityDeleteEntry(file, spec, sourcePrefix, targetPrefix);
+        DeleteFile eqDeleteFile = newEqualityDeleteEntry(file, spec, rewriteRules);
         appendEntryWithFile(entry, writer, eqDeleteFile);
         // keep the following entries in metadata but exclude them from copyPlan
         // 1) deleted equality delete files
@@ -504,18 +473,15 @@ public class RewriteTablePathUtil {
   }
 
   private static DeleteFile newEqualityDeleteEntry(
-      DeleteFile file, PartitionSpec spec, String sourcePrefix, String targetPrefix) {
+      DeleteFile file, PartitionSpec spec, Map<String, String> rewriteRules) {
     String path = file.location();
 
-    if (!path.startsWith(sourcePrefix)) {
+    if (!matchesAnyPrefix(path, rewriteRules.keySet())) {
       throw new UnsupportedOperationException(
-          "Expected delete file to be under the source prefix: "
-              + sourcePrefix
-              + " but was "
-              + path);
+          "Expected delete file to be under one of the source prefixes, but was " + path);
     }
     int[] equalityFieldIds = file.equalityFieldIds().stream().mapToInt(Integer::intValue).toArray();
-    String newPath = newPath(path, sourcePrefix, targetPrefix);
+    String newPath = newPath(path, rewriteRules);
     return FileMetadata.deleteFileBuilder(spec)
         .ofEqualityDeletes(equalityFieldIds)
         .copy(file)
@@ -544,8 +510,7 @@ public class RewriteTablePathUtil {
    * @param outputFile output file to rewrite delete file to
    * @param io file io
    * @param spec spec of delete file
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix to replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @param posDeleteReaderWriter class to read and write position delete files
    */
   public static void rewritePositionDeleteFile(
@@ -553,14 +518,13 @@ public class RewriteTablePathUtil {
       OutputFile outputFile,
       FileIO io,
       PartitionSpec spec,
-      String sourcePrefix,
-      String targetPrefix,
+      Map<String, String> rewriteRules,
       PositionDeleteReaderWriter posDeleteReaderWriter)
       throws IOException {
     String path = deleteFile.location();
-    if (!path.startsWith(sourcePrefix)) {
+    if (!matchesAnyPrefix(path, rewriteRules.keySet())) {
       throw new UnsupportedOperationException(
-          String.format("Expected delete file %s to start with prefix: %s", path, sourcePrefix));
+          String.format("Expected delete file %s to start with one of the source prefixes", path));
     }
     InputFile sourceFile = io.newInputFile(path);
     try (CloseableIterable<Record> reader =
@@ -579,12 +543,12 @@ public class RewriteTablePathUtil {
             posDeleteReaderWriter.writer(
                 outputFile, deleteFile.format(), spec, deleteFile.partition(), rowSchema)) {
 
-          writer.write(newPositionDeleteRecord(record, sourcePrefix, targetPrefix));
+          writer.write(newPositionDeleteRecord(record, rewriteRules));
 
           while (recordIt.hasNext()) {
             record = recordIt.next();
             if (record != null) {
-              writer.write(newPositionDeleteRecord(record, sourcePrefix, targetPrefix));
+              writer.write(newPositionDeleteRecord(record, rewriteRules));
             }
           }
         }
@@ -593,17 +557,14 @@ public class RewriteTablePathUtil {
   }
 
   private static PositionDelete newPositionDeleteRecord(
-      Record record, String sourcePrefix, String targetPrefix) {
+      Record record, Map<String, String> rewriteRules) {
     PositionDelete delete = PositionDelete.create();
     String oldPath = (String) record.get(0);
-    if (!oldPath.startsWith(sourcePrefix)) {
+    if (!matchesAnyPrefix(oldPath, rewriteRules.keySet())) {
       throw new UnsupportedOperationException(
-          "Expected delete file to be under the source prefix: "
-              + sourcePrefix
-              + " but was "
-              + oldPath);
+          "Expected delete file to be under one of the source prefixes, but was " + oldPath);
     }
-    String newPath = newPath(oldPath, sourcePrefix, targetPrefix);
+    String newPath = newPath(oldPath, rewriteRules);
     delete.set(newPath, (Long) record.get(1), record.get(2));
     return delete;
   }
@@ -612,11 +573,15 @@ public class RewriteTablePathUtil {
    * Replace path reference
    *
    * @param path path reference
-   * @param sourcePrefix source prefix that will be replaced
-   * @param targetPrefix target prefix that will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @return new path reference
    */
-  public static String newPath(String path, String sourcePrefix, String targetPrefix) {
+  public static String newPath(String path, Map<String, String> rewriteRules) {
+    String sourcePrefix = findSourcePrefix(path, rewriteRules.keySet());
+    String targetPrefix = rewriteRules.get(sourcePrefix);
+    if (targetPrefix == null) {
+      return path;
+    }
     return combinePaths(targetPrefix, relativize(path, sourcePrefix));
   }
 
@@ -639,8 +604,7 @@ public class RewriteTablePathUtil {
   public static String relativize(String path, String prefix) {
     String toRemove = maybeAppendFileSeparator(prefix);
     if (!path.startsWith(toRemove)) {
-      throw new IllegalArgumentException(
-          String.format("Path %s does not start with %s", path, toRemove));
+      return path;
     }
     return path.substring(toRemove.length());
   }
@@ -654,12 +618,22 @@ public class RewriteTablePathUtil {
    * structure to avoid conflicts when multiple files have the same name but different paths.
    *
    * @param originalPath source path
-   * @param sourcePrefix source prefix to be replaced
    * @param stagingDir staging directory
    * @return a staging path under the staging directory that preserves the relative path structure
    */
-  public static String stagingPath(String originalPath, String sourcePrefix, String stagingDir) {
+  public static String stagingPath(String originalPath, String stagingDir, String sourcePrefix) {
     String relativePath = relativize(originalPath, sourcePrefix);
     return combinePaths(stagingDir, relativePath);
+  }
+
+  public static boolean matchesAnyPrefix(String path, Set<String> prefixes) {
+    return prefixes.stream().anyMatch(path::startsWith);
+  }
+
+  public static String findSourcePrefix(String path, Set<String> prefixes) {
+    return prefixes.stream()
+        .filter(path::startsWith)
+        .max((p1, p2) -> Integer.compare(p1.length(), p2.length()))
+        .orElse(path);
   }
 }
