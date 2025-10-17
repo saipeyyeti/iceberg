@@ -33,8 +33,8 @@ public class TestRewriteTablePathUtil {
     String file1 = "/source/table/hash1/delete_0_0_0.parquet";
     String file2 = "/source/table/hash2/delete_0_0_0.parquet";
 
-    String stagingPath1 = RewriteTablePathUtil.stagingPath(file1, sourcePrefix, stagingDir);
-    String stagingPath2 = RewriteTablePathUtil.stagingPath(file2, sourcePrefix, stagingDir);
+    String stagingPath1 = RewriteTablePathUtil.stagingPath(file1, stagingDir, sourcePrefix);
+    String stagingPath2 = RewriteTablePathUtil.stagingPath(file2, stagingDir, sourcePrefix);
 
     // Should preserve directory structure to avoid conflicts
     assertThat(stagingPath1)
@@ -47,24 +47,12 @@ public class TestRewriteTablePathUtil {
   }
 
   @Test
-  public void testStagingPathBackwardCompatibility() {
-    // Test that the deprecated method still works
-    String originalPath = "/some/path/file.parquet";
-    String sourcePrefix = "/some/path";
-    String stagingDir = "/staging/";
-
-    String result = RewriteTablePathUtil.stagingPath(originalPath, sourcePrefix, stagingDir);
-
-    assertThat(result).isEqualTo("/staging/file.parquet");
-  }
-
-  @Test
   public void testStagingPathWithComplexPaths() {
     String sourcePrefix = "/warehouse/db/table";
     String stagingDir = "/tmp/staging/";
 
     String filePath = "/warehouse/db/table/data/year=2023/month=01/part-00001.parquet";
-    String result = RewriteTablePathUtil.stagingPath(filePath, sourcePrefix, stagingDir);
+    String result = RewriteTablePathUtil.stagingPath(filePath, stagingDir, sourcePrefix);
 
     assertThat(result).isEqualTo("/tmp/staging/data/year=2023/month=01/part-00001.parquet");
   }
@@ -77,7 +65,7 @@ public class TestRewriteTablePathUtil {
     String fileDirectlyUnderPrefix = "/source/table/file.parquet";
 
     String newMethodResult =
-        RewriteTablePathUtil.stagingPath(fileDirectlyUnderPrefix, sourcePrefix, stagingDir);
+        RewriteTablePathUtil.stagingPath(fileDirectlyUnderPrefix, stagingDir, sourcePrefix);
     assertThat(newMethodResult).isEqualTo("/staging/file.parquet");
   }
 }

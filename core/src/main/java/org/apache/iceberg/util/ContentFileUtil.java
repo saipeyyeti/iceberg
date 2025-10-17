@@ -93,12 +93,11 @@ public class ContentFileUtil {
    * and upper_bound metrics are equal. Else clear file_path lower and upper bounds.
    *
    * @param deleteFile delete file whose entry will be replaced
-   * @param sourcePrefix source prefix which will be replaced
-   * @param targetPrefix target prefix which will replace it
+   * @param rewriteRules rules to rewrite the file paths
    * @return metrics for the new delete file entry
    */
   public static Metrics replacePathBounds(
-      DeleteFile deleteFile, String sourcePrefix, String targetPrefix) {
+      DeleteFile deleteFile, Map<String, String> rewriteRules) {
     Preconditions.checkArgument(
         deleteFile.content() == FileContent.POSITION_DELETES,
         "Only position delete files supported");
@@ -118,8 +117,7 @@ public class ContentFileUtil {
     if (lowerPathBound.equals(upperPathBound)) {
       CharBuffer path = Conversions.fromByteBuffer(PATH_TYPE, lowerPathBound);
       CharBuffer newPath =
-          CharBuffer.wrap(
-              RewriteTablePathUtil.newPath(path.toString(), sourcePrefix, targetPrefix));
+          CharBuffer.wrap(RewriteTablePathUtil.newPath(path.toString(), rewriteRules));
       ByteBuffer newBytes = Conversions.toByteBuffer(PATH_TYPE, newPath);
       return metricsWithPathBounds(deleteFile, newBytes);
     } else {

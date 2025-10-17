@@ -69,6 +69,7 @@ import org.apache.iceberg.parquet.Parquet;
 import org.apache.iceberg.relocated.com.google.common.annotations.VisibleForTesting;
 import org.apache.iceberg.relocated.com.google.common.base.Preconditions;
 import org.apache.iceberg.relocated.com.google.common.collect.Lists;
+import org.apache.iceberg.relocated.com.google.common.collect.Maps;
 import org.apache.iceberg.relocated.com.google.common.collect.Sets;
 import org.apache.iceberg.spark.JobGroupInfo;
 import org.apache.iceberg.spark.source.SerializableTableWithSize;
@@ -93,8 +94,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
   private static final String RESULT_LOCATION = "file-list";
   static final String NOT_APPLICABLE = "N/A";
 
-  private String sourcePrefix;
-  private String targetPrefix;
+  private final Map<String, String> rewriteRules = Maps.newHashMap();
   private String startVersionName;
   private String endVersionName;
   private String stagingDir;
@@ -116,9 +116,14 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
   @Override
   public RewriteTablePath rewriteLocationPrefix(String sPrefix, String tPrefix) {
     Preconditions.checkArgument(
-        sPrefix != null && !sPrefix.isEmpty(), "Source prefix('%s') cannot be empty.", sPrefix);
-    this.sourcePrefix = sPrefix;
-    this.targetPrefix = tPrefix;
+        sPrefix != null && !sPrefix.isEmpty(), "Source prefix ('%s') cannot be empty", sPrefix);
+    Preconditions.checkArgument(
+        tPrefix != null && !tPrefix.isEmpty(), "Target prefix ('%s') cannot be empty", tPrefix);
+    Preconditions.checkArgument(
+        !sPrefix.equals(tPrefix),
+        "Source prefix cannot be the same as target prefix (%s)",
+        sPrefix);
+    rewriteRules.put(sPrefix, tPrefix);
     return this;
   }
 
@@ -171,17 +176,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
 
   private void validateInputs() {
     Preconditions.checkArgument(
-        sourcePrefix != null && !sourcePrefix.isEmpty(),
-        "Source prefix('%s') cannot be empty.",
-        sourcePrefix);
-    Preconditions.checkArgument(
-        targetPrefix != null && !targetPrefix.isEmpty(),
-        "Target prefix('%s') cannot be empty.",
-        targetPrefix);
-    Preconditions.checkArgument(
-        !sourcePrefix.equals(targetPrefix),
-        "Source prefix cannot be the same as target prefix (%s)",
-        sourcePrefix);
+        !rewriteRules.isEmpty(), "Cannot rewrite paths, no rewrite rules are provided");
 
     validateAndSetEndVersion();
     validateAndSetStartVersion();
@@ -246,14 +241,14 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
   private String jobDesc() {
     if (startVersionName == null) {
       return String.format(
-          "Replacing path prefixes '%s' with '%s' in the metadata files of table %s,"
-              + "up to version '%s'.",
-          sourcePrefix, targetPrefix, table.name(), endVersionName);
+          "Replacing path prefixes in the metadata files of table %s up to version '%s'. "
+              + "Rewrite rules: %s",
+          table.name(), endVersionName, rewriteRules);
     } else {
       return String.format(
-          "Replacing path prefixes '%s' with '%s' in the metadata files of table %s,"
-              + "from version '%s' to '%s'.",
-          sourcePrefix, targetPrefix, table.name(), startVersionName, endVersionName);
+          "Replacing path prefixes in the metadata files of table %s from version '%s' to '%s'. "
+              + "Rewrite rules: %s",
+          table.name(), startVersionName, endVersionName, rewriteRules);
     }
   }
 
@@ -384,15 +379,13 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
   private Set<Pair<String, String>> rewriteVersionFile(
       TableMetadata metadata, String versionFilePath) {
     Set<Pair<String, String>> result = Sets.newHashSet();
+    String sourcePrefix =
+        RewriteTablePathUtil.findSourcePrefix(versionFilePath, rewriteRules.keySet());
     String stagingPath =
-        RewriteTablePathUtil.stagingPath(versionFilePath, sourcePrefix, stagingDir);
-    TableMetadata newTableMetadata =
-        RewriteTablePathUtil.replacePaths(metadata, sourcePrefix, targetPrefix);
+        RewriteTablePathUtil.stagingPath(versionFilePath, stagingDir, sourcePrefix);
+    TableMetadata newTableMetadata = RewriteTablePathUtil.replacePaths(metadata, rewriteRules);
     TableMetadataParser.overwrite(newTableMetadata, table.io().newOutputFile(stagingPath));
-    result.add(
-        Pair.of(
-            stagingPath,
-            RewriteTablePathUtil.newPath(versionFilePath, sourcePrefix, targetPrefix)));
+    result.add(Pair.of(stagingPath, RewriteTablePathUtil.newPath(versionFilePath, rewriteRules)));
 
     // include statistics files in copy plan
     result.addAll(
@@ -459,23 +452,21 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
     RewriteResult<ManifestFile> result = new RewriteResult<>();
 
     String path = snapshot.manifestListLocation();
-    String outputPath = RewriteTablePathUtil.stagingPath(path, sourcePrefix, stagingDir);
+    String sourcePrefix = RewriteTablePathUtil.findSourcePrefix(path, rewriteRules.keySet());
+    String outputPath = RewriteTablePathUtil.stagingPath(path, stagingDir, sourcePrefix);
     RewriteResult<ManifestFile> rewriteResult =
         RewriteTablePathUtil.rewriteManifestList(
             snapshot,
             table.io(),
             tableMetadata,
             manifestsToRewrite,
-            sourcePrefix,
-            targetPrefix,
+            rewriteRules,
             stagingDir,
             outputPath);
 
     result.append(rewriteResult);
     // add the manifest list copy plan itself to the result
-    result
-        .copyPlan()
-        .add(Pair.of(outputPath, RewriteTablePathUtil.newPath(path, sourcePrefix, targetPrefix)));
+    result.copyPlan().add(Pair.of(outputPath, RewriteTablePathUtil.newPath(path, rewriteRules)));
     return result;
   }
 
@@ -549,8 +540,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
                 sparkContext().broadcast(deltaSnapshotIds),
                 stagingDir,
                 tableMetadata.formatVersion(),
-                sourcePrefix,
-                targetPrefix),
+                rewriteRules),
             Encoders.bean(RewriteContentFileResult.class))
         // duplicates are expected here as the same data file can have different statuses
         // (e.g. added and deleted)
@@ -562,8 +552,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
       Broadcast<Set<Long>> deltaSnapshotIds,
       String stagingLocation,
       int format,
-      String sourcePrefix,
-      String targetPrefix) {
+      Map<String, String> rewriteRules) {
 
     return manifestFile -> {
       RewriteContentFileResult result = new RewriteContentFileResult();
@@ -576,8 +565,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
                   deltaSnapshotIds,
                   stagingLocation,
                   format,
-                  sourcePrefix,
-                  targetPrefix));
+                  rewriteRules));
           break;
         case DELETES:
           result.appendDeleteFile(
@@ -587,8 +575,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
                   deltaSnapshotIds,
                   stagingLocation,
                   format,
-                  sourcePrefix,
-                  targetPrefix));
+                  rewriteRules));
           break;
         default:
           throw new UnsupportedOperationException(
@@ -604,11 +591,12 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
       Broadcast<Set<Long>> snapshotIds,
       String stagingLocation,
       int format,
-      String sourcePrefix,
-      String targetPrefix) {
+      Map<String, String> rewriteRules) {
     try {
+      String sourcePrefix =
+          RewriteTablePathUtil.findSourcePrefix(manifestFile.path(), rewriteRules.keySet());
       String stagingPath =
-          RewriteTablePathUtil.stagingPath(manifestFile.path(), sourcePrefix, stagingLocation);
+          RewriteTablePathUtil.stagingPath(manifestFile.path(), stagingLocation, sourcePrefix);
       FileIO io = table.getValue().io();
       OutputFile outputFile = io.newOutputFile(stagingPath);
       Map<Integer, PartitionSpec> specsById = table.getValue().specs();
@@ -620,8 +608,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
           io,
           format,
           specsById,
-          sourcePrefix,
-          targetPrefix);
+          rewriteRules);
     } catch (IOException e) {
       throw new RuntimeIOException(e);
     }
@@ -633,11 +620,12 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
       Broadcast<Set<Long>> snapshotIds,
       String stagingLocation,
       int format,
-      String sourcePrefix,
-      String targetPrefix) {
+      Map<String, String> rewriteRules) {
     try {
+      String sourcePrefix =
+          RewriteTablePathUtil.findSourcePrefix(manifestFile.path(), rewriteRules.keySet());
       String stagingPath =
-          RewriteTablePathUtil.stagingPath(manifestFile.path(), sourcePrefix, stagingLocation);
+          RewriteTablePathUtil.stagingPath(manifestFile.path(), stagingLocation, sourcePrefix);
       FileIO io = table.getValue().io();
       OutputFile outputFile = io.newOutputFile(stagingPath);
       Map<Integer, PartitionSpec> specsById = table.getValue().specs();
@@ -649,8 +637,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
           io,
           format,
           specsById,
-          sourcePrefix,
-          targetPrefix,
+          rewriteRules,
           stagingLocation);
     } catch (IOException e) {
       throw new RuntimeIOException(e);
@@ -671,7 +658,7 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
         .repartition(toRewrite.size())
         .foreach(
             rewritePositionDelete(
-                tableBroadcast(), sourcePrefix, targetPrefix, stagingDir, posDeleteReaderWriter));
+                tableBroadcast(), stagingDir, rewriteRules, posDeleteReaderWriter));
   }
 
   private static class SparkPositionDeleteReaderWriter implements PositionDeleteReaderWriter {
@@ -693,27 +680,21 @@ public class RewriteTablePathSparkAction extends BaseSparkAction<RewriteTablePat
     }
   }
 
-  private ForeachFunction<DeleteFile> rewritePositionDelete(
+  private static ForeachFunction<DeleteFile> rewritePositionDelete(
       Broadcast<Table> tableArg,
-      String sourcePrefixArg,
-      String targetPrefixArg,
       String stagingLocationArg,
+      Map<String, String> rewriteRules,
       PositionDeleteReaderWriter posDeleteReaderWriter) {
     return deleteFile -> {
       FileIO io = tableArg.getValue().io();
+      String sourcePrefix =
+          RewriteTablePathUtil.findSourcePrefix(deleteFile.location(), rewriteRules.keySet());
       String newPath =
-          RewriteTablePathUtil.stagingPath(
-              deleteFile.location(), sourcePrefixArg, stagingLocationArg);
+          RewriteTablePathUtil.stagingPath(deleteFile.location(), stagingLocationArg, sourcePrefix);
       OutputFile outputFile = io.newOutputFile(newPath);
       PartitionSpec spec = tableArg.getValue().specs().get(deleteFile.specId());
       RewriteTablePathUtil.rewritePositionDeleteFile(
-          deleteFile,
-          outputFile,
-          io,
-          spec,
-          sourcePrefixArg,
-          targetPrefixArg,
-          posDeleteReaderWriter);
+          deleteFile, outputFile, io, spec, rewriteRules, posDeleteReaderWriter);
     };
   }
 

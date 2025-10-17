@@ -160,6 +160,58 @@ public class TestRewriteTablePathsAction extends TestBase {
   }
 
   @Test
+  public void testRewriteMultiplePathPrefixes() throws Exception {
+    String targetTableLocation1 = targetTableLocation() + "1";
+    String targetTableLocation2 = targetTableLocation() + "2";
+
+    // check the data file location before the rebuild
+    List<String> validDataFiles =
+        spark
+            .read()
+            .format("iceberg")
+            .load(tableLocation + "#files")
+            .select("file_path")
+            .as(Encoders.STRING())
+            .collectAsList();
+    assertThat(validDataFiles).hasSize(2);
+
+    RewriteTablePath.Result result =
+        actions()
+            .rewriteTablePath(table)
+            .rewriteLocationPrefix(tableLocation, targetTableLocation1)
+            .rewriteLocationPrefix(
+                tableLocation + "data/", targetTableLocation2 + "data/") // more specific rule
+            .execute();
+
+    assertThat(result.latestVersion()).isEqualTo("v3.metadata.json");
+
+    checkFileNum(3, 2, 2, 9, result);
+
+    // copy the metadata files and data files
+    copyTableFiles(result);
+
+    // verify the data file path after the rebuild
+    List<String> validDataFilesAfterRebuilt =
+        spark
+            .read()
+            .format("iceberg")
+            .load(targetTableLocation1 + "#files")
+            .select("file_path")
+            .as(Encoders.STRING())
+            .collectAsList();
+
+    // all data files should be rewritten to the more specific target
+    assertThat(validDataFilesAfterRebuilt)
+        .hasSize(2)
+        .allMatch(item -> item.startsWith(targetTableLocation2));
+
+    // verify data rows
+    List<Object[]> actual = rows(targetTableLocation1);
+    List<Object[]> expected = rows(tableLocation);
+    assertEquals("Rows should match after copy", expected, actual);
+  }
+
+  @Test
   public void testRewritePath() throws Exception {
     String targetTableLocation = targetTableLocation();
 
@@ -871,13 +923,21 @@ public class TestRewriteTablePathsAction extends TestBase {
   public void testInvalidArgs() {
     RewriteTablePath actions = actions().rewriteTablePath(table);
 
-    assertThatThrownBy(() -> actions.rewriteLocationPrefix("", null))
+    assertThatThrownBy(() -> actions.rewriteLocationPrefix("", "sometest"))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Source prefix('') cannot be empty");
+        .hasMessageContaining("Source prefix ('') cannot be empty");
 
-    assertThatThrownBy(() -> actions.rewriteLocationPrefix(null, null))
+    assertThatThrownBy(() -> actions.rewriteLocationPrefix(null, "sometest"))
         .isInstanceOf(IllegalArgumentException.class)
-        .hasMessageContaining("Source prefix('null') cannot be empty");
+        .hasMessageContaining("Source prefix ('null') cannot be empty");
+
+    assertThatThrownBy(() -> actions.rewriteLocationPrefix("sometest", ""))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Target prefix ('') cannot be empty");
+
+    assertThatThrownBy(() -> actions.rewriteLocationPrefix("sometest", null))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining("Target prefix ('null') cannot be empty");
 
     assertThatThrownBy(() -> actions.stagingLocation(""))
         .isInstanceOf(IllegalArgumentException.class)
