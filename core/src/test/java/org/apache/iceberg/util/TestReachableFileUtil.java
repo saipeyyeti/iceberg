@@ -82,7 +82,8 @@ public class TestReachableFileUtil {
 
     table.newAppend().appendFile(FILE_B).commit();
 
-    List<String> manifestListPaths = ReachableFileUtil.manifestListLocations(table);
+    List<org.apache.iceberg.FileInfo> manifestListPaths =
+        ReachableFileUtil.manifestListLocations(table);
     assertThat(manifestListPaths).hasSize(2);
   }
 

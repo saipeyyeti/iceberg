@@ -166,7 +166,25 @@ abstract class BaseSparkAction<ThisT> {
             .repartition(numShufflePartitions) // avoid adaptive execution combining tasks
             .as(ManifestFileBean.ENCODER);
 
-    return manifestBeanDS.flatMap(new ReadManifest(tableBroadcast), FileInfo.ENCODER);
+    if (snapshotIds != null) {
+      return manifestBeanDS.flatMap(
+          (FlatMapFunction<ManifestFileBean, FileInfo>)
+              manifest -> {
+                if (snapshotIds.contains(manifest.getAddedSnapshotId())) {
+                  return new ReadManifest(tableBroadcast, manifest.getAddedSnapshotId())
+                      .call(manifest);
+                } else {
+                  return java.util.Collections.emptyIterator();
+                }
+              },
+          FileInfo.ENCODER);
+    } else {
+      return manifestBeanDS.flatMap(
+          (FlatMapFunction<ManifestFileBean, FileInfo>)
+              manifest ->
+                  new ReadManifest(tableBroadcast, manifest.getAddedSnapshotId()).call(manifest),
+          FileInfo.ENCODER);
+    }
   }
 
   protected Dataset<FileInfo> manifestDS(Table table) {
@@ -175,7 +193,7 @@ abstract class BaseSparkAction<ThisT> {
 
   protected Dataset<FileInfo> manifestDS(Table table, Set<Long> snapshotIds) {
     return manifestDF(table, snapshotIds)
-        .select(col("path"), lit(MANIFEST).as("type"))
+        .select(col("path"), lit(MANIFEST).as("type"), col("added_snapshot_id").as("snapshotId"))
         .as(FileInfo.ENCODER);
   }
 
@@ -194,14 +212,24 @@ abstract class BaseSparkAction<ThisT> {
   }
 
   protected Dataset<FileInfo> manifestListDS(Table table, Set<Long> snapshotIds) {
-    List<String> manifestLists = ReachableFileUtil.manifestListLocations(table, snapshotIds);
-    return toFileInfoDS(manifestLists, MANIFEST_LIST);
+    List<org.apache.iceberg.FileInfo> manifestLists =
+        ReachableFileUtil.manifestListLocations(table, snapshotIds);
+    List<FileInfo> fileInfoList =
+        Lists.transform(
+            manifestLists,
+            file -> new FileInfo(file.path(), MANIFEST_LIST, file.snapshotId()));
+    return spark.createDataset(fileInfoList, FileInfo.ENCODER);
   }
 
   protected Dataset<FileInfo> statisticsFileDS(Table table, Set<Long> snapshotIds) {
-    List<String> statisticsFiles =
-        ReachableFileUtil.statisticsFilesLocationsForSnapshots(table, snapshotIds);
-    return toFileInfoDS(statisticsFiles, STATISTICS_FILES);
+    List<org.apache.iceberg.StatisticsFile> statisticsFiles = table.statisticsFiles();
+    List<FileInfo> fileInfoList = Lists.newArrayList();
+    for (org.apache.iceberg.StatisticsFile file : statisticsFiles) {
+      if (snapshotIds == null || snapshotIds.contains(file.snapshotId())) {
+        fileInfoList.add(new FileInfo(file.path(), STATISTICS_FILES, file.snapshotId()));
+      }
+    }
+    return spark.createDataset(fileInfoList, FileInfo.ENCODER);
   }
 
   protected Dataset<FileInfo> otherMetadataFileDS(Table table) {
@@ -225,7 +253,8 @@ abstract class BaseSparkAction<ThisT> {
   }
 
   private Dataset<FileInfo> toFileInfoDS(List<String> paths, String type) {
-    List<FileInfo> fileInfoList = Lists.transform(paths, path -> new FileInfo(path, type));
+    List<FileInfo> fileInfoList =
+        Lists.transform(paths, path -> new FileInfo(path, type, null));
     return spark.createDataset(fileInfoList, FileInfo.ENCODER);
   }
 
@@ -406,9 +435,11 @@ abstract class BaseSparkAction<ThisT> {
 
   private static class ReadManifest implements FlatMapFunction<ManifestFileBean, FileInfo> {
     private final Broadcast<Table> table;
+    private final Long snapshotId;
 
-    ReadManifest(Broadcast<Table> table) {
+    ReadManifest(Broadcast<Table> table, Long snapshotId) {
       this.table = table;
+      this.snapshotId = snapshotId;
     }
 
     @Override
@@ -426,18 +457,18 @@ abstract class BaseSparkAction<ThisT> {
         case DATA:
           return CloseableIterator.transform(
               ManifestFiles.read(manifest, io, specs).select(proj).iterator(),
-              ReadManifest::toFileInfo);
+              file -> toFileInfo(file, snapshotId));
         case DELETES:
           return CloseableIterator.transform(
               ManifestFiles.readDeleteManifest(manifest, io, specs).select(proj).iterator(),
-              ReadManifest::toFileInfo);
+              file -> toFileInfo(file, snapshotId));
         default:
           throw new IllegalArgumentException("Unsupported manifest content type:" + content);
       }
     }
 
-    static FileInfo toFileInfo(ContentFile<?> file) {
-      return new FileInfo(file.location(), file.content().toString());
+    static FileInfo toFileInfo(ContentFile<?> file, Long snapshotId) {
+      return new FileInfo(file.location(), file.content().toString(), snapshotId);
     }
   }
 }

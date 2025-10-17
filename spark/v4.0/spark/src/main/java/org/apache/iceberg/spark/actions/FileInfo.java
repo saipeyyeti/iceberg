@@ -26,10 +26,12 @@ public class FileInfo {
 
   private String path;
   private String type;
+  private Long snapshotId;
 
-  public FileInfo(String path, String type) {
+  public FileInfo(String path, String type, Long snapshotId) {
     this.path = path;
     this.type = type;
+    this.snapshotId = snapshotId;
   }
 
   public FileInfo() {}
@@ -48,5 +50,13 @@ public class FileInfo {
 
   public void setType(String type) {
     this.type = type;
+  }
+
+  public Long getSnapshotId() {
+    return snapshotId;
+  }
+
+  public void setSnapshotId(Long snapshotId) {
+    this.snapshotId = snapshotId;
   }
 }
